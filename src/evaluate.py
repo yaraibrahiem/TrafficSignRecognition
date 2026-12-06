@@ -1,412 +1,234 @@
-"""Member 6: evaluation of the saved model on the official GTSRB test set.
+"""Member 6: evaluation. Confusion matrix, Accuracy / Precision / Recall / F1."""
 
-Everything runs from the repository root:
-
-    python src/evaluate.py
-
-It reads data/Test.csv (columns Path and ClassId), builds the feature matrix
-with the same feature builder that src/train.py used, predicts, and reports:
-
-    - accuracy and macro / weighted precision, recall and F1
-    - a per-class table (precision, recall, f1, support)
-    - the confusion matrix and the most confused class pairs
-    - a list of misclassified images
-
-The functions return plain Python structures (dicts, lists, numpy arrays and
-one pandas DataFrame) so a Streamlit page can show them without any extra work,
-and the save_* helpers write the figures and the CSV used in the report.
-"""
-
+import glob
+import hashlib
 import os
-import sys
-import textwrap
 
-import matplotlib
-
-matplotlib.use("Agg")  # never needs a display (script, server, Streamlit)
+import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
+    f1_score,
     precision_recall_fscore_support,
+    precision_score,
+    recall_score,
 )
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-if ROOT not in sys.path:
-    sys.path.append(ROOT)
+from src.dataset import load_sign_names
+from src.features import ALL_GROUPS, build_feature_matrix
+from src.pipeline import FLOWCHART_DOT, MODEL_PATH, load_model
 
-from src.features import ALL_GROUPS, build_feature_matrix  # noqa: E402
-from src.pipeline import (  # noqa: E402
-    MODEL_PATH,
-    load_model,
-    load_names,
-    predict_features,
-    predict_proba_features,
-)
-from src.preprocessing import read_image, to_rgb  # noqa: E402
-
-DATA_DIR = os.path.join(ROOT, "data")
-TEST_CSV = os.path.join(DATA_DIR, "Test.csv")
-DOCS_DIR = os.path.join(ROOT, "docs")
-
-CONFUSION_MATRIX_PNG = os.path.join(DOCS_DIR, "confusion_matrix.png")
-PER_CLASS_METRICS_PNG = os.path.join(DOCS_DIR, "per_class_metrics.png")
-MISCLASSIFIED_PNG = os.path.join(DOCS_DIR, "misclassified_examples.png")
-REPORT_CSV = os.path.join(DOCS_DIR, "evaluation_report.csv")
+CACHE_DIR = os.path.join("data", "features_cache")
+TEST_CSV = os.path.join("data", "Test.csv")
+REPORTS_DIR = "reports"
+EVAL_CACHE_DIR = os.path.join("data", "eval_cache")
+NUM_CLASSES = 43
+LABELS = list(range(NUM_CLASSES))
 
 
-# ---------- 1. The official test set ----------
-def load_test_set(test_csv=TEST_CSV, data_dir=DATA_DIR):
-    """Read data/Test.csv and return (image_paths, true_labels).
-
-    Test.csv holds a relative Path ("Test/00000.png"), so the full path is
-    data/ + Path, exactly as src/train.py does it.
-    """
-    if not os.path.isfile(test_csv):
-        raise FileNotFoundError(
-            "Test set not found: " + str(test_csv) + "\n"
-            "Download GTSRB and put Test.csv and the Test/ folder inside data/."
-        )
-
-    table = pd.read_csv(test_csv)
-    for column in ("Path", "ClassId"):
-        if column not in table.columns:
-            raise ValueError(
-                str(test_csv) + " must have a '" + column + "' column, found: "
-                + ", ".join(table.columns)
-            )
-
-    paths = [os.path.join(data_dir, str(p)) for p in table["Path"]]
-    labels = table["ClassId"].to_numpy().astype(int)
-    return paths, labels
+def load_test_paths(limit=None, seed=42):
+    """Image paths and labels of the official GTSRB Test set (data/Test.csv)."""
+    if not os.path.exists(TEST_CSV):
+        raise FileNotFoundError(f"{TEST_CSV} not found.")
+    df = pd.read_csv(TEST_CSV)
+    if limit is not None and limit < len(df):
+        df = df.sample(n=limit, random_state=seed)
+    paths = [os.path.join("data", p) for p in df["Path"]]
+    return paths, df["ClassId"].astype(int).tolist()
 
 
-def build_test_features(test_csv=TEST_CSV, data_dir=DATA_DIR, groups=ALL_GROUPS, n_jobs=-1):
-    """Feature matrix for the whole test set -> (X, y_true, paths)."""
-    paths, labels = load_test_set(test_csv, data_dir)
-    X = build_feature_matrix(paths, groups=groups, n_jobs=n_jobs)
-    return X, labels, paths
+def load_test_features():
+    """Test matrix saved by train.py (the same split the model was selected on)."""
+    x_path = os.path.join(CACHE_DIR, "X_test.npy")
+    y_path = os.path.join(CACHE_DIR, "y_test.npy")
+    if os.path.exists(x_path) and os.path.exists(y_path):
+        return np.load(x_path), np.load(y_path)
+    paths, labels = load_test_paths()
+    return build_feature_matrix(paths, groups=ALL_GROUPS), np.asarray(labels)
 
 
-# ---------- 2. Metrics ----------
-def evaluate_predictions(y_true, y_pred, paths=None, probabilities=None,
-                         sign_names=None, n_misclassified=12):
-    """Turn predictions into every number and table the report needs.
-
-    Returns a dict; the important keys are accuracy, macro_*/weighted_*,
-    per_class (DataFrame), confusion_matrix (numpy array), most_confused,
-    misclassified and class_ids.
-    """
-    y_true = np.asarray(y_true).astype(int)
-    y_pred = np.asarray(y_pred).astype(int)
-    if len(y_true) != len(y_pred):
-        raise ValueError("y_true and y_pred have different lengths")
-    names = load_names() if sign_names is None else sign_names
-    class_ids = sorted(set(y_true.tolist()) | set(y_pred.tolist()))
-
-    accuracy = float(accuracy_score(y_true, y_pred))
-
-    precision, recall, f1, support = precision_recall_fscore_support(
-        y_true, y_pred, labels=class_ids, zero_division=0
-    )
-    macro_precision, macro_recall, macro_f1, _ = precision_recall_fscore_support(
-        y_true, y_pred, average="macro", zero_division=0
-    )
-    weighted_precision, weighted_recall, weighted_f1, _ = precision_recall_fscore_support(
-        y_true, y_pred, average="weighted", zero_division=0
-    )
-
-    per_class = pd.DataFrame({
-        "class_id": class_ids,
-        "sign_name": [names.get(c, "") for c in class_ids],
-        "precision": np.round(precision, 4),
-        "recall": np.round(recall, 4),
-        "f1": np.round(f1, 4),
-        "support": support.astype(int),
-    })
-    worst_classes = per_class.sort_values(
-        ["f1", "support"], ascending=[True, False]
-    ).head(10).reset_index(drop=True)
-
-    matrix = confusion_matrix(y_true, y_pred, labels=class_ids)
-
-    # Most confused pairs: the biggest numbers outside the diagonal.
-    pairs = []
-    for i, true_id in enumerate(class_ids):
-        for j, predicted_id in enumerate(class_ids):
-            if i != j and matrix[i, j] > 0:
-                pairs.append({
-                    "true_id": int(true_id),
-                    "true_name": names.get(true_id, ""),
-                    "pred_id": int(predicted_id),
-                    "pred_name": names.get(predicted_id, ""),
-                    "count": int(matrix[i, j]),
-                })
-    pairs.sort(key=lambda row: row["count"], reverse=True)
-
-    # Misclassified images: the confident mistakes are the interesting ones.
-    wrong = np.flatnonzero(y_true != y_pred)
-    rows = []
-    for index in wrong:
-        confidence = None
-        if probabilities is not None:
-            confidence = float(np.max(probabilities[index])) * 100.0
-        rows.append({
-            "index": int(index),
-            "path": None if paths is None else str(paths[index]),
-            "true_id": int(y_true[index]),
-            "true_name": names.get(int(y_true[index]), ""),
-            "pred_id": int(y_pred[index]),
-            "pred_name": names.get(int(y_pred[index]), ""),
-            "confidence": confidence,
-        })
-    if probabilities is not None:
-        rows.sort(key=lambda row: row["confidence"], reverse=True)
-
+def compute_metrics(y_true, y_pred):
+    """Overall metrics. Weighted follows class sizes, macro treats all classes equally."""
+    kwargs = {"zero_division": 0}
     return {
-        "n_samples": int(len(y_true)),
-        "n_classes": len(class_ids),
-        "accuracy": accuracy,
-        "macro_precision": float(macro_precision),
-        "macro_recall": float(macro_recall),
-        "macro_f1": float(macro_f1),
-        "weighted_precision": float(weighted_precision),
-        "weighted_recall": float(weighted_recall),
-        "weighted_f1": float(weighted_f1),
-        "class_ids": class_ids,
-        "per_class": per_class,
-        "worst_classes": worst_classes,
-        "confusion_matrix": matrix,
-        "most_confused": pairs[:10],
-        "n_misclassified": int(len(wrong)),
-        "misclassified": rows[:n_misclassified],
-        "y_true": y_true,
-        "y_pred": y_pred,
+        "accuracy": accuracy_score(y_true, y_pred),
+        "precision_weighted": precision_score(y_true, y_pred, average="weighted", **kwargs),
+        "recall_weighted": recall_score(y_true, y_pred, average="weighted", **kwargs),
+        "f1_weighted": f1_score(y_true, y_pred, average="weighted", **kwargs),
+        "precision_macro": precision_score(y_true, y_pred, average="macro", **kwargs),
+        "recall_macro": recall_score(y_true, y_pred, average="macro", **kwargs),
+        "f1_macro": f1_score(y_true, y_pred, average="macro", **kwargs),
     }
 
 
-def run_evaluation(model=None, model_path=MODEL_PATH, test_csv=TEST_CSV, data_dir=DATA_DIR,
-                   groups=ALL_GROUPS, n_jobs=-1, n_misclassified=12):
-    """Full evaluation: load the model, build the test features, predict, measure."""
-    model = load_model(model_path) if model is None else model
-    X, y_true, paths = build_test_features(test_csv, data_dir, groups=groups, n_jobs=n_jobs)
-    y_pred = predict_features(model, X)
-    probabilities = predict_proba_features(model, X)
-
-    result = evaluate_predictions(
-        y_true, y_pred, paths=paths, probabilities=probabilities,
-        n_misclassified=n_misclassified,
+def per_class_report(y_true, y_pred, sign_names=None):
+    """One row per class: precision, recall, F1, support."""
+    sign_names = load_sign_names() if sign_names is None else sign_names
+    precision, recall, f1, support = precision_recall_fscore_support(
+        y_true, y_pred, labels=LABELS, zero_division=0
     )
-    result["n_features"] = int(X.shape[1])
-    result["model_path"] = model_path
-    result["test_csv"] = test_csv
-    return result
+    return pd.DataFrame({
+        "class_id": LABELS,
+        "sign_name": [sign_names.get(i, "") for i in LABELS],
+        "precision": precision.round(4),
+        "recall": recall.round(4),
+        "f1": f1.round(4),
+        "support": support,
+    })
 
 
-# ---------- 3. Figures (matplotlib, Agg backend) ----------
-def plot_confusion_matrix(result, normalize=False, figsize=None):
-    """Heatmap of the confusion matrix. Returns the figure."""
-    matrix = np.asarray(result["confusion_matrix"])
-    class_ids = result["class_ids"]
-    n = len(class_ids)
-    if figsize is None:
-        side = max(7.0, 0.30 * n + 3.0)
-        figsize = (side, side - 0.8)
+def get_confusion_matrix(y_true, y_pred, normalize=False):
+    """43 x 43 matrix. normalize=True gives the fraction of each true class (rows)."""
+    cm = confusion_matrix(y_true, y_pred, labels=LABELS, normalize="true" if normalize else None)
+    return np.nan_to_num(cm)
 
-    figure, axis = plt.subplots(figsize=figsize)
-    if normalize:
-        row_sums = matrix.sum(axis=1, keepdims=True)
-        shown = np.divide(matrix.astype(float), row_sums,
-                          out=np.zeros(matrix.shape, dtype=float), where=row_sums > 0)
-        norm = None
-        value_format = ".2f"
-        colorbar_label = "Share of the true class"
-    else:
-        shown = matrix
-        # The diagonal is far bigger than the errors, so a log scale keeps
-        # the off-diagonal mistakes visible on the heatmap.
-        norm = matplotlib.colors.LogNorm(vmin=1, vmax=max(int(matrix.max()), 1))
-        value_format = "d"
-        colorbar_label = "Images (log scale)"
 
-    sns.heatmap(
-        shown,
-        ax=axis,
-        cmap="Blues",
-        norm=norm,
-        annot=n <= 20,
-        fmt=value_format,
-        xticklabels=class_ids,
-        yticklabels=class_ids,
-        cbar_kws={"label": colorbar_label},
-    )
+def plot_confusion_matrix(cm, normalize=False, title="Confusion Matrix"):
+    """Heatmap figure. Rows are true classes, columns are predicted classes."""
+    figure, axis = plt.subplots(figsize=(11, 9))
+    image = axis.imshow(cm, cmap="Blues", vmin=0, vmax=1 if normalize else None)
+    axis.set_xticks(LABELS)
+    axis.set_yticks(LABELS)
+    axis.set_xticklabels(LABELS, fontsize=6, rotation=90)
+    axis.set_yticklabels(LABELS, fontsize=6)
     axis.set_xlabel("Predicted class")
     axis.set_ylabel("True class")
-    axis.tick_params(labelsize=6 if n > 20 else 8)
-    axis.set_title(
-        "Confusion matrix on the test set (accuracy "
-        + format(result["accuracy"], ".4f") + ", n=" + str(result["n_samples"]) + ")"
-    )
+    axis.set_title(title)
+    figure.colorbar(image, ax=axis, fraction=0.046, pad=0.04)
     figure.tight_layout()
     return figure
 
 
-def plot_per_class_metrics(result, figsize=(14, 5)):
-    """Precision / recall / F1 per class, with the number of images under each class."""
-    table = result["per_class"]
-    positions = np.arange(len(table))
-
-    figure, (top, bottom) = plt.subplots(
-        2, 1, figsize=figsize, sharex=True, gridspec_kw={"height_ratios": [3, 1]}
-    )
-    width = 0.28
-    for offset, column, color in zip((-1, 0, 1),
-                                     ("precision", "recall", "f1"),
-                                     ("tab:blue", "tab:orange", "tab:green")):
-        top.bar(positions + offset * width, table[column], width,
-                label=column.capitalize(), color=color)
-    top.set_ylabel("Score")
-    top.set_ylim(0, 1.05)
-    top.legend(loc="lower right", fontsize=8)
-    top.set_title("Per-class metrics on the test set (macro F1 "
-                  + format(result["macro_f1"], ".4f") + ")")
-
-    bottom.bar(positions, table["support"], color="tab:gray")
-    bottom.set_ylabel("Images")
-    bottom.set_xlabel("Class ID")
-    step = max(1, len(table) // 20)
-    bottom.set_xticks(positions[::step])
-    bottom.set_xticklabels(table["class_id"][::step], fontsize=7)
-
-    figure.tight_layout()
-    return figure
+def top_confused_pairs(y_true, y_pred, sign_names=None, n=10):
+    """The n most frequent mistakes (true class predicted as another class)."""
+    sign_names = load_sign_names() if sign_names is None else sign_names
+    cm = get_confusion_matrix(y_true, y_pred).astype(int)
+    np.fill_diagonal(cm, 0)
+    rows = []
+    for index in np.argsort(cm, axis=None)[::-1][:n]:
+        true_id, pred_id = divmod(int(index), NUM_CLASSES)
+        if cm[true_id, pred_id] == 0:
+            break
+        rows.append({
+            "true_class": true_id,
+            "true_name": sign_names.get(true_id, ""),
+            "predicted_class": pred_id,
+            "predicted_name": sign_names.get(pred_id, ""),
+            "count": int(cm[true_id, pred_id]),
+        })
+    return pd.DataFrame(rows, columns=["true_class", "true_name", "predicted_class",
+                                       "predicted_name", "count"])
 
 
-def plot_misclassified(result, n=12, columns=4):
-    """Grid of misclassified images with the true and the predicted sign."""
-    samples = list(result["misclassified"])[:n]
-    if not samples:
-        figure, axis = plt.subplots(figsize=(6, 2))
-        axis.axis("off")
-        axis.text(0.5, 0.5, "No misclassified images to show.", ha="center", va="center")
-        return figure
-
-    rows = int(np.ceil(len(samples) / columns))
-    figure, axes = plt.subplots(rows, columns, figsize=(3.2 * columns, 3.6 * rows), squeeze=False)
-    for axis in axes.ravel():
-        axis.axis("off")
-
-    for axis, sample in zip(axes.ravel(), samples):
-        true_line = "true: " + str(sample["true_id"]) + " " + sample["true_name"]
-        predicted_line = "pred: " + str(sample["pred_id"]) + " " + sample["pred_name"]
-        if sample["confidence"] is not None:
-            predicted_line += " (" + format(sample["confidence"], ".0f") + "%)"
-        # long sign names are wrapped so neighbouring titles do not run into each other
-        title = textwrap.fill(true_line, 34) + "\n" + textwrap.fill(predicted_line, 34)
-        axis.set_title(title, fontsize=7.5)
-        try:
-            axis.imshow(to_rgb(read_image(sample["path"])))
-        except (FileNotFoundError, TypeError):
-            axis.text(0.5, 0.5, "image missing", ha="center", va="center", fontsize=8)
-
-    figure.suptitle("Misclassified test images", fontsize=11)
-    figure.tight_layout()
-    return figure
-
-
-# ---------- 4. Saving the report ----------
-def save_figure(figure, path, dpi=200):
-    """Save a figure and free it. Returns the path."""
-    folder = os.path.dirname(path)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    figure.savefig(path, dpi=dpi, bbox_inches="tight")
-    plt.close(figure)
-    return path
-
-
-def save_confusion_matrix(result, path=CONFUSION_MATRIX_PNG, normalize=False):
-    return save_figure(plot_confusion_matrix(result, normalize=normalize), path)
-
-
-def save_per_class_metrics(result, path=PER_CLASS_METRICS_PNG):
-    return save_figure(plot_per_class_metrics(result), path)
-
-
-def save_misclassified(result, path=MISCLASSIFIED_PNG, n=12):
-    return save_figure(plot_misclassified(result, n=n), path)
-
-
-def save_report_csv(result, path=REPORT_CSV):
-    """The per-class table as CSV (same columns as the table on the page)."""
-    folder = os.path.dirname(path)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    result["per_class"].to_csv(path, index=False)
-    return path
-
-
-def save_all(result, out_dir=DOCS_DIR, n_examples=12):
-    """Write every figure and the CSV into docs/ and return {name: path}."""
+def evaluate_predictions(y_true, y_pred, sign_names=None):
+    """Everything the evaluation page needs, from true and predicted labels."""
+    y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
     return {
-        "confusion_matrix": save_confusion_matrix(
-            result, os.path.join(out_dir, "confusion_matrix.png")),
-        "per_class_metrics": save_per_class_metrics(
-            result, os.path.join(out_dir, "per_class_metrics.png")),
-        "misclassified_examples": save_misclassified(
-            result, os.path.join(out_dir, "misclassified_examples.png"), n=n_examples),
-        "evaluation_report": save_report_csv(
-            result, os.path.join(out_dir, "evaluation_report.csv")),
+        "y_true": y_true,
+        "y_pred": y_pred,
+        "metrics": compute_metrics(y_true, y_pred),
+        "per_class": per_class_report(y_true, y_pred, sign_names),
+        "confusion": get_confusion_matrix(y_true, y_pred),
+        "confused_pairs": top_confused_pairs(y_true, y_pred, sign_names),
     }
 
 
-def format_summary(result):
-    """The same numbers as plain text, ready to paste into the report."""
-    lines = [
-        "Evaluation on the official GTSRB test set",
-        "  model    : " + str(result.get("model_path", "?")),
-        "  test set : " + str(result.get("test_csv", "?")),
-        "  images   : " + str(result["n_samples"])
-        + "   classes: " + str(result["n_classes"])
-        + "   features: " + str(result.get("n_features", "?")),
-        "",
-        "  accuracy           : " + format(result["accuracy"], ".4f"),
-        "  macro precision    : " + format(result["macro_precision"], ".4f"),
-        "  macro recall       : " + format(result["macro_recall"], ".4f"),
-        "  macro F1           : " + format(result["macro_f1"], ".4f"),
-        "  weighted precision : " + format(result["weighted_precision"], ".4f"),
-        "  weighted recall    : " + format(result["weighted_recall"], ".4f"),
-        "  weighted F1        : " + format(result["weighted_f1"], ".4f"),
-        "  misclassified      : " + str(result["n_misclassified"])
-        + " / " + str(result["n_samples"]),
-        "",
-        "Worst classes (lowest F1):",
-    ]
-    for _, row in result["worst_classes"].head(5).iterrows():
-        lines.append("  " + str(int(row["class_id"])).rjust(2) + "  "
-                     + str(row["sign_name"])[:40].ljust(40)
-                     + "  f1=" + format(row["f1"], ".3f")
-                     + "  support=" + str(int(row["support"])))
-    lines.append("Most confused pairs (true -> predicted):")
-    for pair in result["most_confused"][:5]:
-        lines.append("  " + str(pair["true_id"]) + " " + pair["true_name"][:28]
-                     + " -> " + str(pair["pred_id"]) + " " + pair["pred_name"][:28]
-                     + "  (" + str(pair["count"]) + ")")
-    return "\n".join(lines)
+def evaluate_model(model=None, X=None, y=None, sign_names=None):
+    """Evaluate the saved model on the Test set."""
+    model = load_model() if model is None else model
+    if X is None or y is None:
+        X, y = load_test_features()
+    return evaluate_predictions(y, model.predict(X), sign_names)
 
 
-def main():
-    """python src/evaluate.py : evaluate, print the numbers, save everything to docs/."""
-    result = run_evaluation()
-    print(format_summary(result))
-    print("\nSaved:")
-    for name, path in save_all(result).items():
-        print("  " + name + ": " + path)
+def evaluate_paths(paths, labels, model=None, sign_names=None):
+    """Evaluate on image files through the full pipeline (read, preprocess, features, model)."""
+    model = load_model() if model is None else model
+    X = build_feature_matrix(paths, groups=ALL_GROUPS)
+    return evaluate_predictions(labels, model.predict(X), sign_names)
+
+
+def _file_stamp(path):
+    stat = os.stat(path)
+    return f"{path}:{stat.st_mtime_ns}:{stat.st_size}"
+
+
+def _cache_file(prefix, parts):
+    key = hashlib.md5("|".join(map(str, parts)).encode()).hexdigest()[:12]
+    return os.path.join(EVAL_CACHE_DIR, f"{prefix}_{key}.joblib")
+
+
+def _load_or_compute(prefix, parts, compute, refresh):
+    """Return the cached result for this key, or compute it, save it and drop stale files."""
+    path = _cache_file(prefix, parts)
+    if not refresh and os.path.exists(path):
+        try:
+            return joblib.load(path)
+        except Exception:
+            pass
+    result = compute()
+    os.makedirs(EVAL_CACHE_DIR, exist_ok=True)
+    joblib.dump(result, path)
+    if prefix == "evaluation":
+        for old in glob.glob(os.path.join(EVAL_CACHE_DIR, f"{prefix}_*.joblib")):
+            if old != path:
+                os.remove(old)
     return result
+
+
+def cached_evaluation(model=None, refresh=False, model_path=MODEL_PATH):
+    """evaluate_model() saved on disk. Recomputed only if the model or the test data changed."""
+    test_source = os.path.join(CACHE_DIR, "X_test.npy")
+    if not os.path.exists(test_source):
+        test_source = TEST_CSV
+    parts = [_file_stamp(model_path), _file_stamp(test_source)]
+    return _load_or_compute("evaluation", parts, lambda: evaluate_model(model), refresh)
+
+
+def cached_evaluate_paths(n_images, model=None, sign_names=None, refresh=False,
+                          model_path=MODEL_PATH, seed=42):
+    """End-to-end check on n_images of Test.csv, saved on disk per (model, data, n_images)."""
+    parts = [_file_stamp(model_path), _file_stamp(TEST_CSV), n_images, seed]
+
+    def compute():
+        paths, labels = load_test_paths(limit=n_images, seed=seed)
+        return evaluate_paths(paths, labels, model, sign_names)
+
+    return _load_or_compute(f"endtoend_{n_images}", parts, compute, refresh)
+
+
+def save_reports(result, out_dir=REPORTS_DIR):
+    """Save the metrics, tables, confusion matrix image and flowchart for the report."""
+    os.makedirs(out_dir, exist_ok=True)
+    pd.Series(result["metrics"]).round(4).rename("value").to_csv(
+        os.path.join(out_dir, "metrics.csv"), index_label="metric"
+    )
+    result["per_class"].to_csv(os.path.join(out_dir, "per_class_metrics.csv"), index=False)
+    result["confused_pairs"].to_csv(os.path.join(out_dir, "top_confused_pairs.csv"), index=False)
+    pd.DataFrame(result["confusion"], index=LABELS, columns=LABELS).to_csv(
+        os.path.join(out_dir, "confusion_matrix.csv")
+    )
+    figure = plot_confusion_matrix(result["confusion"])
+    figure.savefig(os.path.join(out_dir, "confusion_matrix.png"), dpi=200, bbox_inches="tight")
+    plt.close(figure)
+    normalized = get_confusion_matrix(result["y_true"], result["y_pred"], normalize=True)
+    figure = plot_confusion_matrix(normalized, normalize=True, title="Confusion Matrix (normalized)")
+    figure.savefig(os.path.join(out_dir, "confusion_matrix_normalized.png"), dpi=200,
+                   bbox_inches="tight")
+    plt.close(figure)
+    with open(os.path.join(out_dir, "flowchart.dot"), "w", encoding="utf-8") as f:
+        f.write(FLOWCHART_DOT)
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    result = cached_evaluation(refresh="--refresh" in sys.argv)
+    for name, value in result["metrics"].items():
+        print(f"{name:20s} {value:.4f}")
+    print(result["confused_pairs"].to_string(index=False))
+    save_reports(result)
+    print(f"Saved to {REPORTS_DIR}/")
