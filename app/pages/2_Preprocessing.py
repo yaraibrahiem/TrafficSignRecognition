@@ -1,5 +1,3 @@
-"""Member 2: Preprocessing page. All processing is done in src/preprocessing.py."""
-
 import sys
 from pathlib import Path
 
@@ -18,14 +16,15 @@ from src.preprocessing import (  # noqa: E402
     to_rgb,
 )
 
+from src.shared_image import shared_uploader  # noqa: E402
+
 st.title("Image Preprocessing")
 
-uploaded_file = st.file_uploader("Upload a traffic sign image", type=["png", "jpg", "jpeg", "ppm"])
+uploaded_file = shared_uploader(key="up_preprocessing")
 if uploaded_file is None:
     st.info("Upload an image to see the preprocessing stages.")
     st.stop()
 
-# PIL reads RGB; the project functions expect BGR.
 image = np.array(Image.open(uploaded_file).convert("RGB"))[:, :, ::-1].copy()
 
 pipeline_tab, mask_tab = st.tabs(["Pipeline", "Thresholding and Morphology"])

@@ -1,5 +1,3 @@
-"""Member 6: evaluation. Confusion matrix, Accuracy / Precision / Recall / F1."""
-
 import glob
 import hashlib
 import os
@@ -30,7 +28,6 @@ LABELS = list(range(NUM_CLASSES))
 
 
 def load_test_paths(limit=None, seed=42):
-    """Image paths and labels of the official GTSRB Test set (data/Test.csv)."""
     if not os.path.exists(TEST_CSV):
         raise FileNotFoundError(f"{TEST_CSV} not found.")
     df = pd.read_csv(TEST_CSV)
@@ -41,7 +38,6 @@ def load_test_paths(limit=None, seed=42):
 
 
 def load_test_features():
-    """Test matrix saved by train.py (the same split the model was selected on)."""
     x_path = os.path.join(CACHE_DIR, "X_test.npy")
     y_path = os.path.join(CACHE_DIR, "y_test.npy")
     if os.path.exists(x_path) and os.path.exists(y_path):
@@ -51,7 +47,6 @@ def load_test_features():
 
 
 def compute_metrics(y_true, y_pred):
-    """Overall metrics. Weighted follows class sizes, macro treats all classes equally."""
     kwargs = {"zero_division": 0}
     return {
         "accuracy": accuracy_score(y_true, y_pred),
@@ -65,7 +60,6 @@ def compute_metrics(y_true, y_pred):
 
 
 def per_class_report(y_true, y_pred, sign_names=None):
-    """One row per class: precision, recall, F1, support."""
     sign_names = load_sign_names() if sign_names is None else sign_names
     precision, recall, f1, support = precision_recall_fscore_support(
         y_true, y_pred, labels=LABELS, zero_division=0
@@ -81,13 +75,11 @@ def per_class_report(y_true, y_pred, sign_names=None):
 
 
 def get_confusion_matrix(y_true, y_pred, normalize=False):
-    """43 x 43 matrix. normalize=True gives the fraction of each true class (rows)."""
     cm = confusion_matrix(y_true, y_pred, labels=LABELS, normalize="true" if normalize else None)
     return np.nan_to_num(cm)
 
 
 def plot_confusion_matrix(cm, normalize=False, title="Confusion Matrix"):
-    """Heatmap figure. Rows are true classes, columns are predicted classes."""
     figure, axis = plt.subplots(figsize=(11, 9))
     image = axis.imshow(cm, cmap="Blues", vmin=0, vmax=1 if normalize else None)
     axis.set_xticks(LABELS)
@@ -103,7 +95,6 @@ def plot_confusion_matrix(cm, normalize=False, title="Confusion Matrix"):
 
 
 def top_confused_pairs(y_true, y_pred, sign_names=None, n=10):
-    """The n most frequent mistakes (true class predicted as another class)."""
     sign_names = load_sign_names() if sign_names is None else sign_names
     cm = get_confusion_matrix(y_true, y_pred).astype(int)
     np.fill_diagonal(cm, 0)
@@ -124,7 +115,6 @@ def top_confused_pairs(y_true, y_pred, sign_names=None, n=10):
 
 
 def evaluate_predictions(y_true, y_pred, sign_names=None):
-    """Everything the evaluation page needs, from true and predicted labels."""
     y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
     return {
         "y_true": y_true,
@@ -137,7 +127,6 @@ def evaluate_predictions(y_true, y_pred, sign_names=None):
 
 
 def evaluate_model(model=None, X=None, y=None, sign_names=None):
-    """Evaluate the saved model on the Test set."""
     model = load_model() if model is None else model
     if X is None or y is None:
         X, y = load_test_features()
@@ -145,7 +134,6 @@ def evaluate_model(model=None, X=None, y=None, sign_names=None):
 
 
 def evaluate_paths(paths, labels, model=None, sign_names=None):
-    """Evaluate on image files through the full pipeline (read, preprocess, features, model)."""
     model = load_model() if model is None else model
     X = build_feature_matrix(paths, groups=ALL_GROUPS)
     return evaluate_predictions(labels, model.predict(X), sign_names)
@@ -162,7 +150,6 @@ def _cache_file(prefix, parts):
 
 
 def _load_or_compute(prefix, parts, compute, refresh):
-    """Return the cached result for this key, or compute it, save it and drop stale files."""
     path = _cache_file(prefix, parts)
     if not refresh and os.path.exists(path):
         try:
@@ -180,7 +167,6 @@ def _load_or_compute(prefix, parts, compute, refresh):
 
 
 def cached_evaluation(model=None, refresh=False, model_path=MODEL_PATH):
-    """evaluate_model() saved on disk. Recomputed only if the model or the test data changed."""
     test_source = os.path.join(CACHE_DIR, "X_test.npy")
     if not os.path.exists(test_source):
         test_source = TEST_CSV
@@ -190,7 +176,6 @@ def cached_evaluation(model=None, refresh=False, model_path=MODEL_PATH):
 
 def cached_evaluate_paths(n_images, model=None, sign_names=None, refresh=False,
                           model_path=MODEL_PATH, seed=42):
-    """End-to-end check on n_images of Test.csv, saved on disk per (model, data, n_images)."""
     parts = [_file_stamp(model_path), _file_stamp(TEST_CSV), n_images, seed]
 
     def compute():
@@ -201,7 +186,6 @@ def cached_evaluate_paths(n_images, model=None, sign_names=None, refresh=False,
 
 
 def save_reports(result, out_dir=REPORTS_DIR):
-    """Save the metrics, tables, confusion matrix image and flowchart for the report."""
     os.makedirs(out_dir, exist_ok=True)
     pd.Series(result["metrics"]).round(4).rename("value").to_csv(
         os.path.join(out_dir, "metrics.csv"), index_label="metric"

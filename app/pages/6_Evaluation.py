@@ -1,5 +1,3 @@
-"""Member 6: Evaluation page. All processing is done in src/evaluate.py and src/pipeline.py."""
-
 import os
 import sys
 from pathlib import Path

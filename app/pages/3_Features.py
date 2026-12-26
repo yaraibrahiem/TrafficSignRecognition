@@ -1,5 +1,3 @@
-"""Member 3: Features page. All processing is done in src/features.py."""
-
 import os
 import sys
 from pathlib import Path
@@ -39,14 +37,15 @@ from src.preprocessing import preprocess_image, to_rgb  # noqa: E402
 
 REPORTS = ROOT / "reports"
 
+from src.shared_image import shared_uploader  # noqa: E402
+
 st.title("Feature Extraction")
 
-uploaded_file = st.file_uploader("Upload a traffic sign image", type=["png", "jpg", "jpeg", "ppm"])
+uploaded_file = shared_uploader(key="up_features")
 if uploaded_file is None:
     st.info("Upload an image to see its features.")
     st.stop()
 
-# PIL reads RGB; the project functions expect BGR.
 original = np.array(Image.open(uploaded_file).convert("RGB"))[:, :, ::-1].copy()
 image = preprocess_image(original)
 

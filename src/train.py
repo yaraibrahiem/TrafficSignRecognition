@@ -14,19 +14,13 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
-# Ensure the project root directory is visible when running from any working directory
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-# Import dataset utilities (Member 1) and feature extraction functions (Member 3)
 from src.dataset import load_dataset, split_dataset
 from src.features import ALL_GROUPS, build_feature_matrix
 
 
 def get_prepared_features(use_cache=True):
-  """Load image splits from dataset.py, extract features via features.py,
-
-  and cache the resulting matrices to speed up subsequent training runs.
-  """
   cache_dir = 'data/features_cache'
   files = [
       'X_train.npy',
@@ -44,7 +38,6 @@ def get_prepared_features(use_cache=True):
   print('1. Loading and splitting dataset paths from dataset.py...')
   paths, labels = load_dataset()
 
-  # Check if the official GTSRB Test.csv exists in the data folder
   test_csv_path = os.path.join('data', 'Test.csv')
   if os.path.exists(test_csv_path):
     train_paths, val_paths, y_train, y_val = split_dataset(
@@ -54,7 +47,6 @@ def get_prepared_features(use_cache=True):
     test_paths = [os.path.join('data', p) for p in test_df['Path']]
     y_test = test_df['ClassId'].tolist()
   else:
-    # Fallback stratified split: 70% Train, 15% Validation, 15% Test
     train_paths, temp_paths, y_train, temp_labels = split_dataset(
         paths, labels, val_size=0.3
     )
@@ -84,7 +76,6 @@ def get_prepared_features(use_cache=True):
   y_val = np.asarray(y_val)
   y_test = np.asarray(y_test)
 
-  # Save feature matrices to cache for faster future experiments
   os.makedirs(cache_dir, exist_ok=True)
   for name, arr in zip(files, [X_train, y_train, X_val, y_val, X_test, y_test]):
     np.save(os.path.join(cache_dir, name), arr)
@@ -98,7 +89,6 @@ def train_and_evaluate():
   )
   print(f'\nFeature matrix shape (samples, features): {X_train.shape}')
 
-  # Define traditional ML models inside Pipelines with StandardScaler
   models = {
       'SVM (RBF)': Pipeline([
           ('scaler', StandardScaler()),
@@ -158,24 +148,20 @@ def train_and_evaluate():
   print('\n--- Model Comparison Table (Validation Set) ---')
   print(results_df.to_string(index=False))
 
-  # Save comparison table as CSV for the project report
   os.makedirs('docs', exist_ok=True)
   results_df.to_csv('docs/models_comparison.csv', index=False)
 
-  # Final evaluation of the best model on the unseen Test Set
   test_preds = best_model.predict(X_test)
   test_acc = accuracy_score(y_test, test_preds)
   print(
       f'\nBest Model: {best_model_name} | Final Test Accuracy: {test_acc:.4f}'
   )
 
-  # Save the final trained pipeline for Members 5 and 6
   os.makedirs('models', exist_ok=True)
   model_path = 'models/traffic_sign_model.pkl'
   joblib.dump(best_model, model_path)
   print(f'Final model saved successfully to: {model_path}')
 
-  # Plot and save model comparison bar chart
   plt.figure(figsize=(8, 4))
   sns.barplot(data=results_df, x='Model', y='F1-Score')
   plt.title('Comparison of ML Models (Validation F1-Score)')

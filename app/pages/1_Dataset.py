@@ -5,7 +5,6 @@ import cv2
 import matplotlib.pyplot as plt
 import streamlit as st
 
-# Allow importing from src/ when running: streamlit run app/app.py
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.append(ROOT)
 

@@ -1,5 +1,3 @@
-"""Member 6: end-to-end pipeline. Preprocessing -> Features -> Model."""
-
 import os
 
 import joblib
@@ -36,22 +34,16 @@ digraph G {
 
 
 def load_model(path=MODEL_PATH):
-    """Load the trained scikit-learn pipeline saved by train.py."""
     if not os.path.exists(path):
         raise FileNotFoundError(f"Model not found: {path}. Run src/train.py first.")
     return joblib.load(path)
 
 
 def image_to_features(img):
-    """BGR image -> 1 x n_features matrix, using the same steps as training."""
     return extract_features(preprocess_image(img), groups=ALL_GROUPS).reshape(1, -1)
 
 
 def predict_image(img, model=None, sign_names=None, top_k=3):
-    """Full pipeline on one BGR image.
-
-    Returns {"class_id", "sign_name", "confidence" (0-100 or None), "top_k" (list)}.
-    """
     model = load_model() if model is None else model
     sign_names = load_sign_names() if sign_names is None else sign_names
     features = image_to_features(img)
@@ -75,5 +67,4 @@ def predict_image(img, model=None, sign_names=None, top_k=3):
 
 
 def predict_path(path, model=None, sign_names=None, top_k=3):
-    """Full pipeline on an image file."""
     return predict_image(read_image(path), model, sign_names, top_k)

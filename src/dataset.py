@@ -10,7 +10,6 @@ RANDOM_STATE = 42
 
 
 def check_dataset(root=TRAIN_DIR):
-    """Return (total_images, list_of_corrupted_paths)."""
     corrupted = []
     total = 0
     for cls in sorted(os.listdir(root), key=lambda x: int(x) if x.isdigit() else -1):
@@ -27,13 +26,11 @@ def check_dataset(root=TRAIN_DIR):
 
 
 def load_sign_names(path=SIGNNAMES_PATH):
-    """Return dict {class_id: sign_name}."""
     df = pd.read_csv(path)
     return dict(zip(df["ClassId"], df["SignName"]))
 
 
 def load_dataset(root=TRAIN_DIR):
-    """Return (image_paths, labels) for every image in Train."""
     paths, labels = [], []
     for cls in sorted(os.listdir(root), key=lambda x: int(x) if x.isdigit() else -1):
         cls_path = os.path.join(root, cls)
@@ -46,7 +43,6 @@ def load_dataset(root=TRAIN_DIR):
 
 
 def split_dataset(paths, labels, val_size=0.2):
-    """Stratified Train/Validation split (80/20)."""
     return train_test_split(
         paths, labels,
         test_size=val_size,
@@ -56,7 +52,6 @@ def split_dataset(paths, labels, val_size=0.2):
 
 
 def get_class_counts(labels):
-    """Return dict {class_id: number_of_images}."""
     counts = {}
     for l in labels:
         counts[l] = counts.get(l, 0) + 1

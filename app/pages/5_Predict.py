@@ -1,5 +1,3 @@
-
-
 import streamlit as st
 import cv2
 import numpy as np
@@ -12,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.pipeline import load_model, predict_image
 from src.dataset import load_sign_names
+from src.shared_image import shared_uploader
 
 CONFIDENCE_THRESHOLD = 20.0
 
@@ -33,10 +32,7 @@ def get_model():
     )
 
 
-uploaded_file = st.file_uploader(
-    "Upload a traffic sign image",
-    type=["jpg", "jpeg", "png", "bmp", "ppm"]
-)
+uploaded_file = shared_uploader(key="up_predict")
 
 if uploaded_file is None:
     st.info("Please upload an image to start prediction.")

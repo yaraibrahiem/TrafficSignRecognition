@@ -6,11 +6,11 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-# Add the project root directory to sys.path to allow importing from src
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from src.features import ALL_GROUPS, extract_features
 from src.preprocessing import preprocess_image, preprocess_stages, to_rgb
+from src.shared_image import shared_uploader
 
 # Page configuration
 st.set_page_config(
@@ -24,7 +24,6 @@ SIGNNAMES_PATH = 'signnames.csv'
 
 @st.cache_resource
 def load_model_and_labels():
-  """Load the trained model and traffic sign class names once."""
   if not os.path.exists(MODEL_PATH):
     return None, None
   model = joblib.load(MODEL_PATH)
@@ -54,9 +53,9 @@ if model is None:
 # Sidebar for image upload
 with st.sidebar:
   st.header('📤 Upload Image')
-  uploaded_file = st.file_uploader(
-      'Choose a traffic sign image (JPG, PNG, PPM)...',
-      type=['jpg', 'jpeg', 'png', 'ppm'],
+  uploaded_file = shared_uploader(
+      key='up_models',
+      label='Choose a traffic sign image (JPG, PNG, PPM)...',
   )
   st.info(
       '💡 Tip: For best accuracy, upload a clear, cropped image of a single'
@@ -64,7 +63,6 @@ with st.sidebar:
   )
 
 if uploaded_file is not None:
-  # Read image bytes and decode into OpenCV BGR format
   file_bytes = np.asarray(bytearray(uploaded_file.read()), dtype=np.uint8)
   img_bgr = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
 
@@ -88,15 +86,12 @@ if uploaded_file is not None:
       st.subheader('📊 Prediction Results')
       if predict_btn:
         with st.spinner('Preprocessing image and extracting features...'):
-          # 1. Image Preprocessing (same pipeline used during training)
           processed_img = preprocess_image(img_bgr)
 
-          # 2. Feature Extraction (HOG + Color + Edges + Shape + GLCM)
           features_vec = extract_features(
               processed_img, groups=ALL_GROUPS
           ).reshape(1, -1)
 
-          # 3. Model Prediction and Confidence Score
           pred_class = int(model.predict(features_vec)[0])
           sign_label = sign_names.get(
               pred_class, f'Unknown Class ({pred_class})'
