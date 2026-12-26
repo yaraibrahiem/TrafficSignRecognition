@@ -5,7 +5,7 @@ Traffic sign classification on the GTSRB dataset using OpenCV, hand-crafted feat
 ## Team
 | Member | Name | Role |
 |---|---|---|
-| 1 (Team Leader) | Yara Ibrahim | Team leadership, GitHub repository and project setup, dataset collection and analysis, dataset Streamlit page, documentation |
+| 1 (Team Leader) | Yara Ibrahim | Team leadership, GitHub repository and project setup, dataset collection and analysis, dataset Streamlit page, shared image across pages, ORB vs SIFT bonus, documentation |
 | 2 | Eman Omar | Image preprocessing and its Streamlit page |
 | 3 | Mariem Atef | Feature extraction and its Streamlit page |
 | 4 | Alaa Ashraf | Machine learning models and their Streamlit page |
@@ -22,6 +22,8 @@ Traffic sign classification on the GTSRB dataset using OpenCV, hand-crafted feat
 - Analyzed the class distribution and identified the class imbalance.
 - Created `signnames.csv` (class id to sign name) used by the interface.
 - Wrote `src/dataset.py` and the dataset Streamlit page (`1_Dataset.py`).
+- Added the **shared image** feature (`src/shared_image.py`): an image uploaded on one page stays available on every other page until the user uploads a different one, so it does not have to be uploaded again on each page.
+- Completed the **self-study bonus** of Week 11A: ORB compared with SIFT on traffic sign images (`src/local_features.py`, `app/pages/7_ORB_vs_SIFT.py`, `notebooks/07_orb_selfstudy.ipynb`).
 - Wrote the project README and prepared the final submission.
 
 **Member 2 - Eman Omar**
@@ -91,7 +93,24 @@ Feature matrices are cached in `data/features_cache/`, so later runs are faster.
 ```
 python -m streamlit run app/app.py
 ```
-Use the sidebar to open each stage: Dataset, Preprocessing, Features, Models, Predict, Evaluation.
+Use the sidebar to open each stage: Dataset, Preprocessing, Features, Models, Predict, Evaluation, ORB vs SIFT.
+
+The image uploaded on any page is kept for all the other pages. Upload another image on any page to replace it, or press "Remove image" to clear it.
+
+## Bonus: ORB vs SIFT (self study)
+ORB (FAST corners, intensity-centroid orientation, BRIEF binary descriptors, Hamming distance) is compared with SIFT on a traffic sign image and a rotated and scaled copy of it, using the same ratio test for both.
+
+- Code: `src/local_features.py`
+- Streamlit page: `app/pages/7_ORB_vs_SIFT.py`
+- Notebook: `notebooks/07_orb_selfstudy.ipynb`
+
+To open the notebook:
+```
+pip install notebook
+python -m notebook
+```
+
+These keypoint descriptors are not used as classifier features because each image gives a different number of keypoints, while SVM, Random Forest and KNN need a fixed-length vector. HOG, the color histogram and GLCM always give the same length.
 
 ## Methods
 - **Preprocessing:** resize to 64x64, Gaussian blur, CLAHE contrast enhancement on the lightness channel.
@@ -112,18 +131,21 @@ Validation accuracy is optimistic because GTSRB images come in sequences of the 
 ## Project structure
 ```
 src/
-  dataset.py        Member 1: loading, split, class counts
-  preprocessing.py  Member 2: preprocessing pipeline
-  features.py       Member 3: feature extraction
-  train.py          Member 4: model training and comparison
-  pipeline.py       Member 6: end-to-end pipeline
-  evaluate.py       Member 6: metrics and confusion matrix
+  dataset.py         Member 1: loading, split, class counts
+  shared_image.py    Member 1: image shared between pages
+  local_features.py  Member 1: ORB vs SIFT (bonus)
+  preprocessing.py   Member 2: preprocessing pipeline
+  features.py        Member 3: feature extraction
+  train.py           Member 4: model training and comparison
+  pipeline.py        Member 6: end-to-end pipeline
+  evaluate.py        Member 6: metrics and confusion matrix
 app/
-  app.py            Member 5: main page
-  pages/            one Streamlit page per stage (1 to 6)
-models/             saved model (not tracked by git)
-docs/               model comparison table and chart
-signnames.csv       class id -> sign name
+  app.py             Member 5: main page
+  pages/             one Streamlit page per stage (1 to 7)
+notebooks/           07_orb_selfstudy.ipynb (bonus)
+models/              saved model (not tracked by git)
+docs/                model comparison table and chart
+signnames.csv        class id -> sign name
 ```
 
 ## Rules
